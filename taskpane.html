@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ND Drop Test</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+ body{font-family:Segoe UI,Arial,sans-serif;font-size:12px;margin:8px;color:#222}
+ #zone{border:3px dashed #0a5eb8;border-radius:8px;height:140px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:14px;color:#0a5eb8;margin-bottom:8px}
+ #zone.over{background:#e3f0ff}
+ #env{background:#f4f4f4;padding:6px;margin-bottom:6px;white-space:pre-wrap}
+ #log{background:#111;color:#9f9;padding:6px;height:340px;overflow:auto;white-space:pre-wrap;font-family:Consolas,monospace;font-size:11px}
+ button{margin:0 4px 6px 0}
+ .verdict{font-weight:bold;padding:6px;margin-bottom:6px}
+</style>
+</head>
+<body>
+<div id="zone">Drop test items here<br>(from drag-source.html)</div>
+<div class="verdict" id="verdict">Waiting for a drop…</div>
+<button type="button" id="copy">Copy log</button><button type="button" id="clear">Clear</button>
+<label><input type="checkbox" id="verbose"> log dragover</label>
+<div id="env">Loading Office.js…</div>
+<div id="log"></div>
+<script>
+var logEl=document.getElementById('log'), zone=document.getElementById('zone'), verdict=document.getElementById('verdict');
+function ts(){return new Date().toISOString().substr(11,12);}
+function log(m){logEl.textContent+='['+ts()+'] '+m+'\n';logEl.scrollTop=logEl.scrollHeight;}
+function safe(o){try{return JSON.stringify(o,function(k,v){if(v instanceof Blob)return '[Blob '+v.size+' bytes '+v.type+']';return v;});}catch(e){return String(o);}}
+
+// ---------- 1. HTML5 drag-and-drop (classic Outlook path; may also fire elsewhere) ----------
+function dumpDT(dt,label){
+  if(!dt){log(label+': no dataTransfer');return {types:[],payload:false};}
+  var types=[];try{types=Array.prototype.slice.call(dt.types||[]);}catch(e){}
+  log(label+': types = '+safe(types)+' | effectAllowed='+dt.effectAllowed+' dropEffect='+dt.dropEffect);
+  var gotPayload=false;
+  types.forEach(function(t){
+    if(t==='Files')return;
+    var v='';try{v=dt.getData(t);}catch(e){v='<getData error: '+e.message+'>';}
+    log('   getData("'+t+'") = '+(v===''?'<empty>':v.substr(0,500)));
+    if(v && v.indexOf('NDTEST')>=0)gotPayload=true;
+  });
+  ['text/plain','text','Text','URL','text/uri-list','application/x-nd-docids'].forEach(function(t){
+    if(types.indexOf(t)>=0)return;
+    try{var v=dt.getData(t);if(v){log('   getData("'+t+'") [not listed] = '+v.substr(0,500));if(v.indexOf('NDTEST')>=0)gotPayload=true;}}catch(e){}
+  });
+  if(dt.files&&dt.files.length){for(var i=0;i<dt.files.length;i++){var f=dt.files[i];log('   file['+i+']: '+f.name+' ('+f.type+', '+f.size+' bytes)');}}
+  return {types:types,payload:gotPayload,files:dt.files?dt.files.length:0};
+}
+['dragenter','dragleave'].forEach(function(ev){
+  document.addEventListener(ev,function(e){log('HTML5 '+ev+' on '+(e.target.id||e.target.tagName));if(ev==='dragenter'){zone.classList.add('over');}},true);
+});
+document.addEventListener('dragover',function(e){
+  e.preventDefault(); if(e.dataTransfer)e.dataTransfer.dropEffect='copy';
+  if(document.getElementById('verbose').checked)log('HTML5 dragover');
+},true);
+document.addEventListener('drop',function(e){
+  e.preventDefault(); zone.classList.remove('over');
+  log('==== HTML5 DROP fired (target: '+(e.target.id||e.target.tagName)+') ====');
+  var r=dumpDT(e.dataTransfer,'HTML5 drop');
+  setVerdict('HTML5',r);
+},true);
+
+function setVerdict(path,r){
+  if(r.payload){verdict.style.background='#c8f7c5';verdict.textContent='PASS via '+path+': custom payload received ('+r.types.join(', ')+')';}
+  else if(r.files){verdict.style.background='#fff3b0';verdict.textContent='PARTIAL via '+path+': drop fired, files only ('+r.files+'), no text payload';}
+  else{verdict.style.background='#ffd6d6';verdict.textContent='DROP fired via '+path+' but NO payload (types: '+(r.types.join(', ')||'none')+')';}
+}
+
+// ---------- 2. Office DragAndDropEvent (Outlook on the web / new Outlook path) ----------
+Office.onReady(function(info){
+  var d=Office.context.diagnostics||{}, env=[];
+  env.push('Host: '+info.host+' | Platform: '+info.platform);
+  env.push('diagnostics: hostName='+d.hostName+' hostVersion='+d.hostVersion+' OWAView='+d.OWAView);
+  ['1.5','1.8','1.10','1.13','1.14','1.15'].forEach(function(v){env.push('Mailbox '+v+': '+Office.context.requirements.isSetSupported('Mailbox',v));});
+  env.push('UA: '+navigator.userAgent);
+  try{env.push('Item type: '+Office.context.mailbox.item.itemType);}catch(e){}
+  document.getElementById('env').textContent=env.join('\n');
+  log('Office ready.');
+  if(Office.EventType && Office.EventType.DragAndDropEvent){
+    Office.context.mailbox.addHandlerAsync(Office.EventType.DragAndDropEvent,function(evt){
+      var data=evt&&evt.dragAndDropEventData;
+      if(!data){log('Office DnD event (no dragAndDropEventData): '+safe(evt));return;}
+      if(data.type==='dragover'){zone.classList.add('over');if(document.getElementById('verbose').checked)log('Office dragover x='+data.pageX+' y='+data.pageY);return;}
+      zone.classList.remove('over');
+      log('==== OFFICE DragAndDropEvent: '+data.type+' ====');
+      log('   raw: '+safe(data).substr(0,2000));
+      var dt=data.dataTransfer, files=(dt&&dt.files)||[], payload=false;
+      for(var i=0;i<files.length;i++){var f=files[i];log('   file['+i+']: '+f.name+' ('+f.type+', size '+(f.fileContent?f.fileContent.size:'?')+')');}
+      if(dt){Object.keys(dt).forEach(function(k){if(k!=='files')log('   dataTransfer.'+k+' = '+safe(dt[k]).substr(0,500));});
+        if(safe(dt).indexOf('NDTEST')>=0)payload=true;}
+      setVerdict('Office DragAndDropEvent',{types:dt?Object.keys(dt):[],payload:payload,files:files.length});
+    },function(res){log('addHandlerAsync(DragAndDropEvent): '+res.status+(res.error?' – '+res.error.message:''));});
+  } else {
+    log('Office.EventType.DragAndDropEvent NOT available in this client.');
+  }
+});
+
+document.getElementById('copy').addEventListener('click',function(){
+  var t=document.getElementById('env').textContent+'\n\n'+verdict.textContent+'\n\n'+logEl.textContent;
+  var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');log('Log copied.');}catch(e){log('Copy failed – select log manually.');}
+  document.body.removeChild(ta);
+});
+document.getElementById('clear').addEventListener('click',function(){logEl.textContent='';verdict.textContent='Waiting for a drop…';verdict.style.background='';});
+window.addEventListener('error',function(e){log('JS error: '+e.message);});
+</script>
+</body>
+</html>
